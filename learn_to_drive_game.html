@@ -1,0 +1,523 @@
+
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+#app { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 1rem 0; font-family: var(--font-sans); }
+#canvas { border: 0.5px solid var(--color-border-tertiary); border-radius: var(--border-radius-md); display: block; }
+#hud { display: flex; gap: 20px; align-items: center; width: 680px; justify-content: space-between; flex-wrap: wrap; }
+.hud-group { display: flex; gap: 14px; align-items: center; }
+.hud-item { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.hud-val { font-size: 18px; font-weight: 500; color: var(--color-text-primary); }
+.hud-lbl { font-size: 10px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); }
+#lesson-bar { width: 680px; background: var(--color-background-secondary); border-radius: var(--border-radius-md); border: 0.5px solid var(--color-border-tertiary); padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
+#lesson-title { font-size: 13px; font-weight: 500; color: var(--color-text-primary); }
+#lesson-desc { font-size: 12px; color: var(--color-text-secondary); line-height: 1.5; }
+#instructor-box { width: 680px; min-height: 36px; background: var(--color-background-primary); border: 0.5px solid var(--color-border-tertiary); border-radius: var(--border-radius-md); padding: 10px 14px; font-size: 13px; color: var(--color-text-primary); line-height: 1.5; }
+#controls-hint { display: flex; gap: 24px; font-size: 11px; color: var(--color-text-secondary); flex-wrap: wrap; justify-content: center; }
+.key-hint { display: flex; align-items: center; gap: 5px; }
+.key { background: var(--color-background-secondary); border: 0.5px solid var(--color-border-secondary); border-radius: 4px; padding: 2px 7px; font-size: 11px; font-weight: 500; color: var(--color-text-primary); }
+#progress-bar-bg { width: 680px; height: 8px; background: var(--color-background-secondary); border-radius: 4px; overflow: hidden; }
+#progress-bar { height: 100%; background: #1D9E75; border-radius: 4px; transition: width 0.3s; }
+#next-btn { background: var(--color-text-primary); color: var(--color-background-primary); border: none; border-radius: var(--border-radius-md); padding: 9px 22px; font-size: 13px; font-weight: 500; cursor: pointer; display: none; }
+#next-btn:hover { opacity: 0.85; }
+</style>
+
+<div id="app">
+  <div id="hud">
+    <div class="hud-group">
+      <div class="hud-item"><span class="hud-val" id="speed-el">0</span><span class="hud-lbl">km/h</span></div>
+      <div class="hud-item"><span class="hud-val" id="gear-el">N</span><span class="hud-lbl">Gear</span></div>
+      <div class="hud-item"><span class="hud-val" id="signal-el">—</span><span class="hud-lbl">Signal</span></div>
+    </div>
+    <div class="hud-group">
+      <div class="hud-item"><span class="hud-val" id="lesson-el">1/6</span><span class="hud-lbl">Lesson</span></div>
+      <div class="hud-item"><span class="hud-val" id="score-el">0</span><span class="hud-lbl">Score</span></div>
+    </div>
+    <button id="next-btn" onclick="nextLesson()">Next Lesson →</button>
+  </div>
+  <div id="progress-bar-bg"><div id="progress-bar" style="width:0%"></div></div>
+  <canvas id="canvas" width="680" height="400"></canvas>
+  <div id="lesson-bar">
+    <div id="lesson-title">Lesson 1 — Starting the Car</div>
+    <div id="lesson-desc">Learn the basics of starting, using gears, and moving forward safely.</div>
+  </div>
+  <div id="instructor-box">Welcome to Driving School! Press <b>Space</b> to start the engine. Make sure you're in Neutral (N).</div>
+  <div id="controls-hint">
+    <div class="key-hint"><span class="key">↑ / W</span> Accelerate</div>
+    <div class="key-hint"><span class="key">↓ / S</span> Brake</div>
+    <div class="key-hint"><span class="key">← / →</span> Steer</div>
+    <div class="key-hint"><span class="key">G</span> Shift gear</div>
+    <div class="key-hint"><span class="key">Space</span> Engine / Handbrake</div>
+    <div class="key-hint"><span class="key">Z</span> Left signal</div>
+    <div class="key-hint"><span class="key">X</span> Right signal</div>
+    <div class="key-hint"><span class="key">M</span> Mirror check</div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+function isDark() { return window.matchMedia('(prefers-color-scheme: dark)').matches; }
+
+const keys = {};
+document.addEventListener('keydown', e => {
+  const tracked = ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','w','s','a','d',' ','g','z','x','m'];
+  if (tracked.includes(e.key)) e.preventDefault();
+  keys[e.key] = true;
+  handleAction(e.key);
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+const GEARS = ['R','N','1','2','3','4','5'];
+let car = {
+  x: 340, y: 300, angle: -Math.PI/2,
+  speed: 0, gear: 1, engineOn: false,
+  signal: 0, handbrake: true,
+  steer: 0, mirrorChecked: false,
+  rpm: 0,
+};
+
+let lesson = 0, score = 0, lessonProgress = 0;
+let instructorMsg = 'Welcome to Driving School! Press Space to start the engine.';
+let flashMsg = '', flashTimer = 0;
+let tasksDone = {};
+let showNextBtn = false;
+let frameId, lastTs = 0;
+let worldOffset = 0;
+let scenery = generateScenery();
+let roadObjects = [];
+let particles = [];
+let mirrorFlash = 0;
+let signalBlink = 0;
+
+const LESSONS = [
+  {
+    title: 'Lesson 1 — Starting the Car',
+    desc: 'Learn to start the engine and prepare to move. Always check mirrors and signal before moving!',
+    tasks: ['engine','mirror','signal','gear1','accelerate'],
+    taskLabels: {
+      engine: 'Turn on the engine (Space)',
+      mirror: 'Check mirrors (M)',
+      signal: 'Indicate right (X)',
+      gear1: 'Shift to 1st gear (G)',
+      accelerate: 'Gently accelerate (↑)',
+    }
+  },
+  {
+    title: 'Lesson 2 — Steering & Lane Keeping',
+    desc: 'Keep your car within the lane lines while steering smoothly. Avoid drifting!',
+    tasks: ['steer_left','steer_right','keep_lane'],
+    taskLabels: {
+      steer_left: 'Steer left (←)',
+      steer_right: 'Steer right (→)',
+      keep_lane: 'Stay in lane for 5 seconds',
+    }
+  },
+  {
+    title: 'Lesson 3 — Gear Changing',
+    desc: 'As speed increases, shift to higher gears. Match gear to speed for a smooth ride!',
+    tasks: ['gear2','gear3','smooth_shift'],
+    taskLabels: {
+      gear2: 'Shift up to 2nd gear (G)',
+      gear3: 'Shift up to 3rd gear (G)',
+      smooth_shift: 'Maintain speed > 40 km/h in 3rd',
+    }
+  },
+  {
+    title: 'Lesson 4 — Braking & Stopping',
+    desc: 'Practice controlled braking. Brake smoothly — never slam the brakes unless emergency!',
+    tasks: ['speed40','brake_smooth','full_stop'],
+    taskLabels: {
+      speed40: 'Reach 40 km/h',
+      brake_smooth: 'Slow from 40 to 10 gently',
+      full_stop: 'Come to a complete stop',
+    }
+  },
+  {
+    title: 'Lesson 5 — Signalling & Turns',
+    desc: 'Indicate before turning. Check mirrors, signal, then steer — always in that order!',
+    tasks: ['signal_left','mirror_turn','turn_complete'],
+    taskLabels: {
+      signal_left: 'Signal left (Z)',
+      mirror_turn: 'Check mirrors (M) while signalling',
+      turn_complete: 'Steer left and complete turn',
+    }
+  },
+  {
+    title: 'Lesson 6 — Parking',
+    desc: 'Apply handbrake after stopping. Shift to Neutral, engine off, handbrake on — in that order!',
+    tasks: ['stop_park','neutral_gear','handbrake_on','engine_off'],
+    taskLabels: {
+      stop_park: 'Bring car to full stop',
+      neutral_gear: 'Shift to Neutral (G)',
+      handbrake_on: 'Apply handbrake (Space)',
+      engine_off: 'Turn off engine (Space)',
+    }
+  }
+];
+
+function generateScenery() {
+  const items = [];
+  for (let i = 0; i < 30; i++) {
+    items.push({ type: 'tree', x: Math.random() < 0.5 ? 30 + Math.random()*80 : 570 + Math.random()*80, y: i * 200 - 1000, size: 14 + Math.random()*10 });
+    items.push({ type: 'house', x: Math.random() < 0.5 ? 10 + Math.random()*60 : 610 + Math.random()*60, y: i * 300 - 500, w: 50 + Math.random()*30 });
+  }
+  return items;
+}
+
+function setMsg(msg) { instructorMsg = msg; document.getElementById('instructor-box').innerHTML = msg; }
+function flash(msg) { flashMsg = msg; flashTimer = 90; }
+function updateHUD() {
+  document.getElementById('speed-el').textContent = Math.floor(Math.abs(car.speed) * 18);
+  document.getElementById('gear-el').textContent = GEARS[car.gear];
+  const sigText = car.signal === -1 ? '◄ LEFT' : car.signal === 1 ? 'RIGHT ►' : '—';
+  document.getElementById('signal-el').textContent = sigText;
+  document.getElementById('lesson-el').textContent = (lesson+1) + '/' + LESSONS.length;
+  document.getElementById('score-el').textContent = score;
+  document.getElementById('progress-bar').style.width = (lessonProgress * 100) + '%';
+}
+
+function handleAction(key) {
+  const L = LESSONS[lesson];
+  if (!L) return;
+
+  if (key === ' ') {
+    if (!car.engineOn && GEARS[car.gear] === 'N') {
+      car.engineOn = true; car.handbrake = false;
+      flash('Engine ON!');
+      completeTask('engine');
+      setMsg('Engine started! Now check your mirrors (M), signal (X), shift to 1st (G), then accelerate.');
+    } else if (car.engineOn && car.speed < 0.5) {
+      if (lesson === 5 && tasksDone['neutral_gear'] && !tasksDone['handbrake_on']) {
+        car.handbrake = true;
+        flash('Handbrake applied!');
+        completeTask('handbrake_on');
+        setMsg('Handbrake on. Now turn off the engine (Space).');
+      } else if (lesson === 5 && tasksDone['handbrake_on'] && !tasksDone['engine_off']) {
+        car.engineOn = false;
+        flash('Engine OFF. Parked!');
+        completeTask('engine_off');
+      } else if (car.engineOn) {
+        car.handbrake = !car.handbrake;
+        flash(car.handbrake ? 'Handbrake ON' : 'Handbrake OFF');
+      }
+    }
+  }
+
+  if (key === 'm' || key === 'M') {
+    car.mirrorChecked = true; mirrorFlash = 40;
+    flash('Mirrors checked!');
+    completeTask('mirror');
+    if (lesson === 4 && tasksDone['signal_left'] && !tasksDone['mirror_turn']) {
+      completeTask('mirror_turn');
+      setMsg('Good! Now steer left (←) to complete the turn.');
+    }
+  }
+
+  if (key === 'z' || key === 'Z') {
+    car.signal = -1; signalBlink = 0;
+    flash('Left signal on');
+    if (lesson === 4) { completeTask('signal_left'); setMsg('Signal on! Now check mirrors (M).'); }
+  }
+  if (key === 'x' || key === 'X') {
+    car.signal = 1; signalBlink = 0;
+    flash('Right signal on');
+    completeTask('signal');
+    if (lesson === 0 && tasksDone['mirror'] && !tasksDone['gear1'])
+      setMsg('Signal on! Now shift to 1st gear (G), then accelerate (↑).');
+  }
+
+  if (key === 'g' || key === 'G') {
+    if (!car.engineOn) { flash('Start the engine first! (Space)'); return; }
+    const spd = Math.abs(car.speed) * 18;
+    if (lesson === 5 && car.speed < 0.5 && !tasksDone['neutral_gear']) {
+      car.gear = 1; GEARS[car.gear];
+      car.gear = 1;
+      const ni = GEARS.indexOf('N');
+      car.gear = ni; flash('Shifted to Neutral'); completeTask('neutral_gear');
+      setMsg('Neutral! Now apply the handbrake (Space).');
+      return;
+    }
+    if (car.speed > 0 && car.gear < GEARS.length - 1) {
+      car.gear++;
+      flash('Shifted to ' + GEARS[car.gear]);
+      if (lesson === 2) {
+        if (GEARS[car.gear] === '2') completeTask('gear2');
+        if (GEARS[car.gear] === '3') { completeTask('gear3'); setMsg('3rd gear! Now maintain speed above 40 km/h.'); }
+      }
+      if (lesson === 0 && GEARS[car.gear] === '1') {
+        completeTask('gear1');
+        setMsg('1st gear engaged! Now gently press accelerate (↑).');
+      }
+    } else if (car.speed <= 0.1) {
+      car.gear = 1;
+      flash('Shifted to Neutral');
+    }
+  }
+}
+
+let laneDriftTimer = 0, braking40Timer = 0, gear3Timer = 0, turnTimer = 0;
+
+function completeTask(task) {
+  if (tasksDone[task]) return;
+  const L = LESSONS[lesson];
+  if (!L.tasks.includes(task)) return;
+  tasksDone[task] = true;
+  score += 20;
+  const done = L.tasks.filter(t => tasksDone[t]).length;
+  lessonProgress = done / L.tasks.length;
+  if (done === L.tasks.length) {
+    setTimeout(() => {
+      setMsg('Excellent! Lesson complete! Press <b>Next Lesson →</b> to continue.');
+      document.getElementById('next-btn').style.display = '';
+    }, 500);
+  }
+}
+
+function nextLesson() {
+  lesson = Math.min(lesson + 1, LESSONS.length - 1);
+  tasksDone = {}; lessonProgress = 0;
+  document.getElementById('next-btn').style.display = 'none';
+  const L = LESSONS[lesson];
+  document.getElementById('lesson-title').textContent = L.title;
+  document.getElementById('lesson-desc').textContent = L.desc;
+  const firstTask = L.taskLabels[L.tasks[0]];
+  const msgs = [
+    'Great start! Engine on. Now check mirrors (M), signal right (X), then shift (G) and accelerate (↑).',
+    'Keep the car between the white lines. Try steering left (←) then right (→).',
+    'Reach 30 km/h in 1st, then shift up (G) to 2nd, then shift again to 3rd.',
+    'Accelerate to 40 km/h, then gently brake (↓) — smooth and steady.',
+    'Signal left (Z) before turning. Then mirrors (M), then steer left (←).',
+    'Stop the car. Then shift to Neutral (G), handbrake (Space), engine off (Space).'
+  ];
+  setMsg(msgs[lesson] || 'Complete all tasks for this lesson!');
+  car.signal = 0;
+}
+
+function updateCar(dt) {
+  if (!car.engineOn || car.handbrake) { car.speed *= 0.9; return; }
+  const accel = (keys['ArrowUp'] || keys['w']) ? 0.012 : 0;
+  const brake = (keys['ArrowDown'] || keys['s']) ? 0.03 : 0;
+  const steerInput = (keys['ArrowLeft'] || keys['a']) ? -1 : (keys['ArrowRight'] || keys['d']) ? 1 : 0;
+
+  if (accel > 0) { car.speed = Math.min(car.speed + accel, 0.22); completeTask('accelerate'); }
+  if (brake > 0) car.speed = Math.max(car.speed - brake, 0);
+  car.speed *= 0.995;
+
+  const steerFactor = car.speed > 0.01 ? 0.03 : 0;
+  car.angle += steerInput * steerFactor;
+  car.steer = steerInput;
+
+  if (steerInput === -1) completeTask('steer_left');
+  if (steerInput === 1) completeTask('steer_right');
+
+  const spd = Math.abs(car.speed) * 18;
+
+  const inLane = car.x > 290 && car.x < 390;
+  if (inLane && car.speed > 0.05) { laneDriftTimer += dt; if (laneDriftTimer > 5000) completeTask('keep_lane'); }
+  else laneDriftTimer = 0;
+
+  if (lesson === 2 && GEARS[car.gear] === '3' && spd > 40) {
+    gear3Timer += dt; if (gear3Timer > 2000) completeTask('smooth_shift');
+  } else gear3Timer = 0;
+
+  if (lesson === 3 && !tasksDone['speed40'] && spd >= 40) {
+    completeTask('speed40'); setMsg('40 km/h reached! Now brake smoothly (↓).');
+  }
+  if (lesson === 3 && tasksDone['speed40'] && !tasksDone['brake_smooth'] && spd < 12 && spd > 1) {
+    braking40Timer += dt; if (braking40Timer > 1000) { completeTask('brake_smooth'); setMsg('Smooth braking! Now stop completely.'); }
+  } else braking40Timer = 0;
+  if (lesson === 3 && tasksDone['brake_smooth'] && car.speed < 0.01) completeTask('full_stop');
+
+  if (lesson === 4 && tasksDone['mirror_turn'] && steerInput === -1 && car.speed > 0.02) {
+    turnTimer += dt; if (turnTimer > 1500) { completeTask('turn_complete'); setMsg('Turn complete! Well done.'); }
+  } else if (lesson !== 4 || !tasksDone['mirror_turn']) turnTimer = 0;
+
+  if (lesson === 5 && car.speed < 0.01 && !tasksDone['stop_park']) {
+    completeTask('stop_park'); setMsg('Stopped! Now shift to Neutral (G).');
+  }
+
+  worldOffset += car.speed * 60;
+  car.x = Math.max(250, Math.min(430, car.x + steerInput * car.speed * 50));
+}
+
+function drawWorld() {
+  ctx.fillStyle = isDark() ? '#1a1a18' : '#e8e6df';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = isDark() ? '#2a2820' : '#b5c4a0';
+  ctx.fillRect(0, 0, 230, H);
+  ctx.fillRect(450, 0, 230, H);
+
+  ctx.fillStyle = isDark() ? '#222220' : '#c8c6be';
+  ctx.fillRect(230, 0, 220, H);
+
+  ctx.strokeStyle = isDark() ? '#ffffff22' : '#ffffff88';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([40, 30]);
+  const dashOff = worldOffset % 70;
+  ctx.beginPath();
+  ctx.moveTo(340, -dashOff); ctx.lineTo(340, H + 70); ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.strokeStyle = isDark() ? '#888' : '#eee';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(230, 0); ctx.lineTo(230, H); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(450, 0); ctx.lineTo(450, H); ctx.stroke();
+
+  const scOff = worldOffset % 2000;
+  scenery.forEach(s => {
+    let sy = ((s.y + scOff) % 6000) - 1000;
+    if (sy < -200 || sy > H + 100) return;
+    if (s.type === 'tree') {
+      ctx.fillStyle = isDark() ? '#27500A' : '#3B6D11';
+      ctx.beginPath(); ctx.arc(s.x, sy, s.size, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = isDark() ? '#1a1a10' : '#8B7355';
+      ctx.fillRect(s.x - 3, sy, 6, 16);
+    } else {
+      ctx.fillStyle = isDark() ? '#2a2840' : '#9ab0d0';
+      ctx.fillRect(s.x, sy, s.w, s.w * 0.7);
+      ctx.fillStyle = isDark() ? '#D85A30' : '#D85A30';
+      const pts = [[s.x, sy],[s.x + s.w, sy],[s.x + s.w/2, sy - s.w*0.4]];
+      ctx.beginPath(); ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); ctx.lineTo(...pts[2]); ctx.closePath(); ctx.fill();
+    }
+  });
+
+  ctx.strokeStyle = isDark() ? '#ffffff18' : '#00000018';
+  ctx.lineWidth = 1;
+  const lOff = worldOffset % 200;
+  for (let y = -lOff; y < H + 200; y += 200) {
+    ctx.beginPath(); ctx.moveTo(230, y); ctx.lineTo(450, y); ctx.stroke();
+  }
+}
+
+function drawCar() {
+  const cx = car.x, cy = H - 80;
+  ctx.save(); ctx.translate(cx, cy);
+  const steerAngle = car.steer * 0.08;
+
+  ctx.fillStyle = isDark() ? '#111' : '#555';
+  [[-14,-28],[14,-28],[-14,20],[14,20]].forEach(([wx,wy]) => {
+    ctx.save(); ctx.translate(wx, wy);
+    if (Math.abs(wy) < 0) ctx.rotate(steerAngle);
+    ctx.fillRect(-5,-8,10,16); ctx.restore();
+  });
+
+  ctx.fillStyle = '#185FA5';
+  ctx.beginPath(); ctx.roundRect(-20,-40,40,70,[5]); ctx.fill();
+
+  ctx.fillStyle = isDark() ? 'rgba(180,220,255,0.4)' : 'rgba(180,220,255,0.7)';
+  ctx.beginPath(); ctx.roundRect(-16,-38,32,22,[3]); ctx.fill();
+
+  ctx.fillStyle = '#0C447C';
+  ctx.beginPath(); ctx.roundRect(-18,-14,36,20,[2]); ctx.fill();
+
+  ctx.fillStyle = 'rgba(255,220,50,0.95)';
+  ctx.beginPath(); ctx.roundRect(-16,26,14,7,[2]); ctx.fill();
+  ctx.beginPath(); ctx.roundRect(2,26,14,7,[2]); ctx.fill();
+
+  ctx.fillStyle = 'rgba(255,80,60,0.9)';
+  ctx.beginPath(); ctx.roundRect(-16,-44,14,7,[2]); ctx.fill();
+  ctx.beginPath(); ctx.roundRect(2,-44,14,7,[2]); ctx.fill();
+
+  if (mirrorFlash > 0 && Math.floor(mirrorFlash/6)%2===0) {
+    ctx.fillStyle = 'rgba(50,200,255,0.6)';
+    ctx.beginPath(); ctx.arc(0,-20,30,0,Math.PI*2); ctx.fill();
+    mirrorFlash--;
+  }
+
+  signalBlink++;
+  if (car.signal !== 0 && Math.floor(signalBlink/20)%2===0) {
+    ctx.fillStyle = '#EF9F27';
+    if (car.signal === -1) { ctx.beginPath(); ctx.arc(-25,-10,7,0,Math.PI*2); ctx.fill(); }
+    if (car.signal === 1) { ctx.beginPath(); ctx.arc(25,-10,7,0,Math.PI*2); ctx.fill(); }
+  }
+
+  ctx.restore();
+
+  ctx.fillStyle = isDark() ? 'rgba(0,0,0,0.3)' : 'rgba(0,0,0,0.1)';
+  ctx.beginPath(); ctx.ellipse(cx, H-50, 22, 6, 0, 0, Math.PI*2); ctx.fill();
+}
+
+function drawTaskPanel() {
+  const L = LESSONS[lesson];
+  const panelX = 10, panelY = 10, panelW = 200, lineH = 20;
+  const tasks = L.tasks;
+  const panelH = tasks.length * lineH + 30;
+
+  ctx.fillStyle = isDark() ? 'rgba(0,0,0,0.6)' : 'rgba(255,255,255,0.75)';
+  ctx.beginPath(); ctx.roundRect(panelX, panelY, panelW, panelH, [8]); ctx.fill();
+
+  ctx.fillStyle = isDark() ? '#e8e6df' : '#2C2C2A';
+  ctx.font = '500 11px sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText('Tasks', panelX + 10, panelY + 16);
+
+  tasks.forEach((t, i) => {
+    const done = tasksDone[t];
+    const y = panelY + 30 + i * lineH;
+    ctx.fillStyle = done ? '#1D9E75' : isDark() ? '#888' : '#666';
+    ctx.font = `400 11px sans-serif`;
+    const label = L.taskLabels[t] || t;
+    const short = label.length > 26 ? label.slice(0, 26) + '…' : label;
+    ctx.fillText((done ? '✓ ' : '○ ') + short, panelX + 8, y + 13);
+  });
+}
+
+function drawFlash() {
+  if (flashTimer <= 0) return;
+  const alpha = Math.min(1, flashTimer / 30);
+  ctx.fillStyle = isDark() ? `rgba(30,158,117,${alpha})` : `rgba(30,158,117,${alpha})`;
+  ctx.beginPath(); ctx.roundRect(W/2 - 100, 20, 200, 36, [8]); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.font = '500 14px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(flashMsg, W/2, 44);
+  flashTimer--;
+}
+
+function drawSpeedometer() {
+  const spd = Math.floor(Math.abs(car.speed) * 18);
+  const cx = W - 55, cy = H - 55, r = 40;
+  ctx.fillStyle = isDark() ? 'rgba(0,0,0,0.6)' : 'rgba(255,255,255,0.75)';
+  ctx.beginPath(); ctx.arc(cx, cy, r+4, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = isDark() ? '#444' : '#ccc';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(cx, cy, r+4, 0, Math.PI*2); ctx.stroke();
+
+  const startA = Math.PI * 0.75, endA = Math.PI * 2.25;
+  ctx.strokeStyle = isDark() ? '#333' : '#e0e0e0';
+  ctx.lineWidth = 6; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(cx, cy, r-4, startA, endA); ctx.stroke();
+
+  const fraction = Math.min(spd / 120, 1);
+  const curA = startA + fraction * (endA - startA);
+  ctx.strokeStyle = spd > 80 ? '#E24B4A' : '#1D9E75';
+  ctx.lineWidth = 6;
+  ctx.beginPath(); ctx.arc(cx, cy, r-4, startA, curA); ctx.stroke();
+
+  ctx.fillStyle = isDark() ? '#e8e6df' : '#2C2C2A';
+  ctx.font = '500 14px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(spd, cx, cy + 5);
+  ctx.font = '400 9px sans-serif';
+  ctx.fillStyle = isDark() ? '#888' : '#888';
+  ctx.fillText('km/h', cx, cy + 16);
+}
+
+function loop(ts) {
+  const dt = Math.min(ts - lastTs, 50); lastTs = ts;
+  updateCar(dt);
+  ctx.clearRect(0, 0, W, H);
+  drawWorld();
+  drawCar();
+  drawTaskPanel();
+  drawFlash();
+  drawSpeedometer();
+  updateHUD();
+  frameId = requestAnimationFrame(loop);
+}
+
+const L0 = LESSONS[0];
+document.getElementById('lesson-title').textContent = L0.title;
+document.getElementById('lesson-desc').textContent = L0.desc;
+frameId = requestAnimationFrame(loop);
+</script>
